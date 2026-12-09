@@ -6,7 +6,7 @@ subroutine test_init()
   use pfunit
   use time_based_controller, only : time_based_controller_t
   use time_state, only : time_state_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   implicit none
 
   type(time_based_controller_t) ctrl
@@ -38,7 +38,7 @@ end subroutine test_init
 subroutine test_assign()
   use pfunit
   use time_based_controller, only : time_based_controller_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   implicit none
 
   type(time_based_controller_t) ctrl1
@@ -61,7 +61,7 @@ end subroutine test_assign
 subroutine test_check_simulationtime()
   use pfunit
   use time_based_controller, only : time_based_controller_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use time_state, only : time_state_t
   implicit none
 
@@ -70,6 +70,7 @@ subroutine test_check_simulationtime()
 
   call ctrl%init(0.0_rp, 10.0_rp, "simulationtime", 1.0_rp)
   time%t = 0.0_rp
+  time%t_dp = real(time%t, dp)
   time%tstep = 0
   time%dt = 0.0_rp
 
@@ -77,22 +78,27 @@ subroutine test_check_simulationtime()
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
   time%t = 1.1_rp
+  time%t_dp = real(time%t, dp)
 
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
   time%t = 1.5_rp
+  time%t_dp = real(time%t, dp)
 
   @assertEqual(ctrl%check(time), .false.)
   time%t = 1.99_rp
+  time%t_dp = real(time%t, dp)
   time%dt = 0.5_rp
 
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
   time%t = 2.01_rp
+  time%t_dp = real(time%t, dp)
   time%dt = 0.5_rp
   @assertEqual(ctrl%check(time), .false.)
 
   time%t = 3.01_rp
+  time%t_dp = real(time%t, dp)
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
 
@@ -103,7 +109,7 @@ end subroutine test_check_simulationtime
 subroutine test_check_nsamples()
   use pfunit
   use time_based_controller, only : time_based_controller_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use time_state, only : time_state_t
   implicit none
 
@@ -113,14 +119,17 @@ subroutine test_check_nsamples()
   call ctrl%init(0.0_rp, 10.0_rp, "nsamples", 10.0_rp)
 
   time%t = 0.0_rp
+  time%t_dp = real(time%t, dp)
   ! Expect true on first execution
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
   time%t = 1.1_rp
+  time%t_dp = real(time%t, dp)
 
   @assertEqual(ctrl%check(time), .true.)
   call ctrl%register_execution()
   time%t = 1.5_rp
+  time%t_dp = real(time%t, dp)
 
   @assertEqual(ctrl%check(time), .false.)
 
@@ -131,7 +140,7 @@ end subroutine test_check_nsamples
 subroutine test_check_tsteps()
   use pfunit
   use time_based_controller, only : time_based_controller_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use time_state, only : time_state_t
   implicit none
 
@@ -159,7 +168,7 @@ end subroutine test_check_tsteps
 subroutine test_register()
   use pfunit
   use time_based_controller, only : time_based_controller_t
-  use num_types, only : rp
+  use num_types, only : rp, dp
   implicit none
 
   type(time_based_controller_t) ctrl
@@ -169,5 +178,116 @@ subroutine test_register()
   @assertEqual(ctrl%nexecutions, 1)
 
 end subroutine test_register
+
+!> The time to the next scheduled execution follows the executions
+!! registered, skips one that is due but not registered, and is huge for
+!! step based or disabled controls and past the end time.
+@test
+subroutine test_time_to_next()
+  use pfunit
+  use time_based_controller, only : time_based_controller_t
+  use num_types, only : rp, dp
+  use time_state, only : time_state_t
+  implicit none
+
+  type(time_based_controller_t) :: ctrl, ctrl_steps, ctrl_never
+  type(time_state_t) :: time
+  real(kind=dp), parameter :: tol = 1.0e-6_dp
+
+  call time%init(0.0_rp, 10.0_rp, 0.1_rp)
+  call ctrl%init(0.0_rp, 10.0_rp, "simulationtime", 1.0_rp)
+
+  ! Due at the start, not executed yet: the scheduled time after it
+  @assertEqual(1.0_dp, ctrl%time_to_next(time), tolerance=tol)
+  call ctrl%register_execution()
+  @assertEqual(1.0_dp, ctrl%time_to_next(time), tolerance=tol)
+
+  time%t_dp = 0.3_dp
+  time%t = real(time%t_dp, rp)
+  @assertEqual(0.7_dp, ctrl%time_to_next(time), tolerance=tol)
+
+  ! Landed a little short of 1.0 and executed there: the next one is 2.0
+  time%t_dp = 1.0_dp - 1.0e-9_dp
+  time%t = real(time%t_dp, rp)
+  call ctrl%register_execution()
+  @assertEqual(1.0_dp, ctrl%time_to_next(time), tolerance=tol)
+
+  ! Never registered at all, at 4.2: the next whole multiple, 5.0
+  call ctrl_never%init(0.0_rp, 10.0_rp, "simulationtime", 1.0_rp)
+  time%t_dp = 4.2_dp
+  time%t = real(time%t_dp, rp)
+  @assertEqual(0.8_dp, ctrl_never%time_to_next(time), tolerance=tol)
+
+  ! Nothing scheduled after the end time
+  time%t_dp = 9.5_dp
+  time%t = real(time%t_dp, rp)
+  ctrl%nexecutions = 10
+  @assertEqual(0.5_dp, ctrl%time_to_next(time), tolerance=tol)
+  ctrl%nexecutions = 11
+  @assertEqual(huge(0.0_dp), ctrl%time_to_next(time))
+
+  call ctrl_steps%init(0.0_rp, 10.0_rp, "tsteps", 10.0_rp)
+  @assertEqual(huge(0.0_dp), ctrl_steps%time_to_next(time))
+  call ctrl_never%free()
+  call ctrl_never%init(0.0_rp, 10.0_rp, "never", 0.0_rp)
+  @assertEqual(huge(0.0_dp), ctrl_never%time_to_next(time))
+
+end subroutine test_time_to_next
+
+!> After a restart, the counter uses the step of the checkpoint, dtlag(1),
+!! for its tolerance, not the placeholder dt of one time unit: an execution
+!! scheduled 0.06 after the restart is still to come.
+@test
+subroutine test_set_counter_restart_tolerance()
+  use pfunit
+  use time_based_controller, only : time_based_controller_t
+  use num_types, only : rp, dp
+  use time_state, only : time_state_t
+  implicit none
+
+  type(time_based_controller_t) :: ctrl
+  type(time_state_t) :: time
+
+  call time%init(0.0_rp, 10.0_rp, 1.0_rp)
+  time%t_dp = 2.19_dp
+  time%t = real(time%t_dp, rp)
+  time%dtlag = 0.05_rp
+
+  call ctrl%init(0.0_rp, 10.0_rp, "simulationtime", 0.25_rp)
+  call ctrl%set_counter(time)
+  ! Executed at 0, 0.25, ..., 2.0: the next is the ninth, at 2.25
+  @assertEqual(9, ctrl%nexecutions)
+  ! The output before the time loop does not execute it at 2.19
+  @assertFalse(ctrl%check(time))
+  @assertEqual(0.06_dp, ctrl%time_to_next(time), tolerance=1.0e-6_dp)
+
+end subroutine test_set_counter_restart_tolerance
+
+!> A scheduled time on the end time is executed if the step landing on it
+!! ends a few ulps past it, but not after the end.
+@test
+subroutine test_check_at_end_time()
+  use pfunit
+  use time_based_controller, only : time_based_controller_t
+  use num_types, only : rp, dp
+  use time_state, only : time_state_t
+  implicit none
+
+  type(time_based_controller_t) :: ctrl
+  type(time_state_t) :: time
+
+  call time%init(0.0_rp, 10.0_rp, 0.1_rp)
+  call ctrl%init(0.0_rp, 10.0_rp, "simulationtime", 5.0_rp)
+  ctrl%nexecutions = 2
+
+  time%t_dp = 10.0_dp + 1.0e-11_dp
+  time%t = real(time%t_dp, rp)
+  @assertTrue(ctrl%check(time))
+
+  time%t_dp = 10.05_dp
+  time%t = real(time%t_dp, rp)
+  @assertFalse(ctrl%check(time))
+
+end subroutine test_check_at_end_time
 
 end module test_time_based_controller
