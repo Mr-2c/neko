@@ -546,7 +546,8 @@ contains
     class(chkp_t), intent(in) :: this
     type(time_state_t), intent(inout) :: time_state
 
-    time_state%t = this%t
+    time_state%t = real(this%t, kind=rp)
+    time_state%t_dp = this%t
     time_state%dtlag = this%dtlag
     time_state%tlag = this%tlag
   end subroutine chkp_set_time_state

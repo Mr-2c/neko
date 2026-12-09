@@ -32,8 +32,9 @@
 !
 !> Implements type time_step_controller.
 module time_step_controller
-  use num_types, only : rp
+  use num_types, only : rp, dp, i8
   use logger, only : neko_log, LOG_SIZE
+  use utils, only : neko_error
   use json_module, only : json_file
   use json_utils, only : json_get_or_default, json_get_or_lookup_or_default
   use time_state, only : time_state_t
@@ -41,6 +42,14 @@ module time_step_controller
   use mpi_f08, only : MPI_MIN, MPI_IN_PLACE, MPI_Allreduce
   implicit none
   private
+
+  !> Relative tolerance on the number of steps up to a scheduled time, so
+  !! that round-off in the accumulated time does not add a step, and on the
+  !! change of the step that counts as one.
+  real(kind=dp), parameter :: LANDING_TOL = 1.0e-6_dp
+
+  !> Largest number of steps up to a scheduled time that is still fitted.
+  real(kind=dp), parameter :: MAX_LANDING_STEPS = 1.0e15_dp
 
   !> Provides a tool to set time step dt
   type, public :: time_step_controller_t
@@ -57,11 +66,18 @@ module time_step_controller
      real(kind=rp) :: max_dt_increase_factor = 0.0_rp
      real(kind=rp) :: min_dt_decrease_factor = 0.0_rp
      real(kind=rp) :: dev_tol = 0.0_rp
+     !> Whether to fit the time step so that the scheduled sampling and
+     !! output times, and the end time, are reached exactly.
+     logical :: exact_output_time = .false.
+     !> The step taken last.
+     real(kind=rp) :: dt_previous = 0.0_rp
    contains
      !> Initialize object.
      procedure, pass(this) :: init => time_step_controller_init
      !> Set time stepping
      procedure, pass(this) :: set_dt => time_step_controller_set_dt
+     !> Fit the time step to land on the next scheduled time.
+     procedure, pass(this) :: land => time_step_controller_land
 
   end type time_step_controller_t
 
@@ -99,6 +115,15 @@ contains
             this%dev_tol, 0.2_rp)
     end if
 
+    call json_get_or_default(params, 'exact_output_time', &
+         this%exact_output_time, .false.)
+    if (this%exact_output_time .and. .not. this%is_variable_dt) then
+       call neko_error('exact_output_time requires variable_timestep')
+    end if
+    if (this%exact_output_time .and. pe_size .ne. global_pe_size) then
+       call neko_error('exact_output_time is not supported in MPMD runs')
+    end if
+
   end subroutine time_step_controller_init
 
   !> Set new dt based on cfl if requested
@@ -108,6 +133,8 @@ contains
   !! @Algorithm:
   !! 1. Set the first time step such that cfl is the set one;
   !! 2. During time-stepping, adjust dt when cfl_avg is offset by 20%.
+  !! With `exact_output_time` the step is then fitted to the next scheduled
+  !! time by `land`, which is to be called right after.
   subroutine time_step_controller_set_dt(this, time, cfl)
     class(time_step_controller_t), intent(inout) :: this
     type(time_state_t), intent(inout) :: time
@@ -115,6 +142,8 @@ contains
     real(kind=rp) :: dt_old, scaling_factor, global_min_dt
     character(len=LOG_SIZE) :: log_buf
     integer :: ierr
+
+    this%dt_previous = time%dt
 
     ! Check if variable dt is requested
     if (.not. this%is_variable_dt) return
@@ -132,6 +161,8 @@ contains
        time%dt = max(min(time%dt, this%max_dt), this%min_dt)
        this%dt_last_change = 0
        this%cfl_avg = cfl
+       ! There is no step before the first one
+       this%dt_previous = time%dt
 
     else
        ! Calculate the average of cfl over the desired interval
@@ -183,6 +214,83 @@ contains
     end if
 
   end subroutine time_step_controller_set_dt
+
+  !> Fit the time step so that the next scheduled time, or the end time,
+  !! is reached exactly.
+  !! @param time The time state, whose `dt` is the step proposed by the CFL
+  !! controller, adjusted in place.
+  !! @param time_to_next The time until the next scheduled time, as
+  !! `time_to_next` of the controllers gives it, `huge(0.0_dp)` if none.
+  !! @details The algorithm of `case.time.exact_output_time` in Neko develop
+  !! (PR #2861), to be called right after `set_dt`. The time up to the next
+  !! target is divided into the number of equal steps nearest, in ratio, to
+  !! the proposed step, within `min_dt_decrease_factor` and
+  !! `max_dt_increase_factor` of the previous step and below `max_timestep`.
+  !! The end is the target if the next scheduled time is within
+  !! `min_dt_decrease_factor` times the previous step of it. A scheduled time
+  !! closer than that is passed, and executed at the first step past it.
+  !! The remaining time is computed from the time in double precision, so
+  !! that the landing also works in a single precision build.
+  !!
+  !! Designed for output intervals of several steps, the same for all
+  !! controllers or whole multiples of each other.
+  subroutine time_step_controller_land(this, time, time_to_next)
+    class(time_step_controller_t), intent(inout) :: this
+    type(time_state_t), intent(inout) :: time
+    real(kind=dp), intent(in) :: time_to_next
+    real(kind=dp) :: dt_prev, lo, hi, remaining, remaining_end, x
+    integer(kind=i8) :: n
+
+    if (.not. (this%exact_output_time .and. this%is_variable_dt)) return
+    if (time%dt .le. 0.0_rp) return
+
+    dt_prev = real(abs(this%dt_previous), kind=dp)
+    lo = real(this%min_dt_decrease_factor, kind=dp) * dt_prev
+    hi = min(real(this%max_dt_increase_factor, kind=dp) * dt_prev, &
+         real(this%max_dt, kind=dp))
+
+    ! The end, or the next scheduled time unless it is too close
+    remaining_end = real(time%end_time, kind=dp) - time%t_dp
+    if (remaining_end .le. time_to_next + lo) then
+       remaining = remaining_end
+    else if (time_to_next .ge. lo) then
+       remaining = time_to_next
+    else
+       remaining = 0.0_dp
+    end if
+
+    x = remaining / real(time%dt, kind=dp)
+    if (remaining .gt. 0.0_dp .and. x .lt. MAX_LANDING_STEPS) then
+       ! Candidate count: x proposed steps fit into the remaining time,
+       ! round down, but take at least one step
+       n = max(1_i8, floor(x, kind = i8))
+       ! Round up instead if x is closer to n + 1 in ratio, that is, if
+       ! (n + 1) / x < x / n. The boundary is the geometric mean
+       ! sqrt(n (n + 1)), not n + 0.5, so that a step twice too long and one
+       ! half as long count as equally far off
+       if (x * x .gt. real(n, dp) * real(n + 1_i8, dp)) n = n + 1_i8
+       ! Lower bound on the step, min_dt_decrease_factor times the previous
+       ! one: at most remaining / lo steps, and at least one. The tolerance
+       ! keeps round-off from dropping a count that fits exactly
+       if (lo .gt. 0.0_dp) then
+          n = min(n, max(1_i8, floor(remaining / lo + LANDING_TOL, kind = i8)))
+       end if
+       ! Upper bound on the step, max_dt_increase_factor times the previous
+       ! one or max_timestep, whichever is smaller: at least that many
+       ! steps. Applied last, so it wins if the two bounds conflict
+       if (hi .gt. 0.0_dp .and. remaining / hi .lt. MAX_LANDING_STEPS) then
+          n = max(n, ceiling(remaining / hi - LANDING_TOL, kind = i8))
+       end if
+       ! The fitted step: n equal steps end exactly on the target
+       time%dt = real(remaining / real(n, dp), kind=rp)
+    end if
+
+    ! The projection spaces watch for a change of the step taken
+    if (abs(real(time%dt, dp) - dt_prev) .gt. LANDING_TOL * dt_prev) then
+       this%dt_last_change = 0
+    end if
+
+  end subroutine time_step_controller_land
 
 
 

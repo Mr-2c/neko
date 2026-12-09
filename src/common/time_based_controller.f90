@@ -32,7 +32,7 @@
 !
 !> Contains the `time_based_controller_t` type.
 module time_based_controller
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use utils, only : neko_error
   use time_state, only : time_state_t
   implicit none
@@ -79,7 +79,10 @@ module time_based_controller
      !> Set the counter based on a time (for restarts)
      procedure, pass(this) :: set_counter => &
           time_based_controller_set_counter
-
+     !> The time until the next scheduled execution, for the time step to
+     !! land on.
+     procedure, pass(this) :: time_to_next => &
+          time_based_controller_time_to_next
   end type time_based_controller_t
 
   interface assignment(=)
@@ -156,18 +159,19 @@ contains
   !! number of time-steps between executions and thus having to rely on
   !! `nexecutions`. This is done in anticipation of having a variable timestep.
   !! A fraction of the time step (10 percent) is used as a tolerance.
+  !! The time is compared in double precision, see `time_state_t%t_dp`.
   function time_based_controller_check(this, time, force) result(check)
     class(time_based_controller_t), intent(inout) :: this
     type(time_state_t), intent(in) :: time
     logical, intent(in), optional :: force
-    real(kind=rp) :: t
+    real(kind=dp) :: t
     integer :: tstep
-    real(kind=rp) :: dt
+    real(kind=dp) :: dt
     logical :: check
     logical :: ifforce
 
-    t = time%t - time%start_time
-    dt = time%dt
+    t = time%t_dp - real(time%start_time, kind=dp)
+    dt = real(time%dt, kind=dp)
     tstep = time%tstep
 
     if (present(force)) then
@@ -181,10 +185,12 @@ contains
        check = .true.
     else if (this%never) then
        check = .false.
-    else if (time%t - this%start_time .gt. this%end_time - this%start_time) then
+    else if (time%t_dp - real(this%start_time, kind=dp) .gt. &
+         real(this%end_time, kind=dp) - real(this%start_time, kind=dp)) then
        check = .false.
     else if ( (this%nsteps .eq. 0) .and. &
-         (t .ge. this%nexecutions * this%time_interval - 0.1_rp * dt) ) then
+         (t .ge. real(this%nexecutions, kind=dp) * &
+         real(this%time_interval, kind=dp) - 0.1_dp * dt) ) then
        check = .true.
     else if (this%nsteps .gt. 0) then
        if (mod(tstep, this%nsteps) .eq. 0) then
@@ -223,11 +229,54 @@ contains
     type(time_state_t) :: time
 
     if (this%nsteps .eq. 0) then
-       this%nexecutions = int(((time%t - time%start_time) + 0.1_rp*time%dt) &
-            / this%time_interval) + 1
+       this%nexecutions = int(((time%t_dp - real(time%start_time, kind=dp)) &
+            + 0.1_dp * real(time%dt, kind=dp)) &
+            / real(this%time_interval, kind=dp)) + 1
     end if
 
   end subroutine time_based_controller_set_counter
 
+  !> The time from the current time until the next scheduled execution, for
+  !! the time step to land on, or `huge(0.0_dp)` if there is none.
+  !! @param time The current time state.
+  !! @details The execution counted by `nexecutions` is scheduled at
+  !! `time%start_time + nexecutions * time_interval`, which is the time `check`
+  !! compares to. If that time has been reached already without the execution
+  !! being registered, the next whole multiple of the interval after the
+  !! current time is returned instead. That is the case for a simulation
+  !! component at the start of a run, as they are not executed before the time
+  !! loop, and for a controller of which no execution is registered at all.
+  !! Step based or disabled controls have no scheduled times, and a scheduled
+  !! time past the end time is never executed.
+  pure function time_based_controller_time_to_next(this, time) &
+       result(t_to_next)
+    class(time_based_controller_t), intent(in) :: this
+    type(time_state_t), intent(in) :: time
+    real(kind=dp) :: t_to_next
+    real(kind=dp) :: t, t_next, interval, tol
+
+    t_to_next = huge(0.0_dp)
+
+    if (this%never .or. this%nsteps .gt. 0) return
+    if (this%time_interval .le. 0.0_rp) return
+    ! Only forward in time, like check
+    if (time%end_time .le. time%start_time) return
+
+    interval = real(this%time_interval, kind=dp)
+    t = time%t_dp - real(time%start_time, kind=dp)
+    ! Covers the round-off of a step that landed on a scheduled time
+    tol = 1.0e-6_dp * interval
+
+    t_next = real(this%nexecutions, kind=dp) * interval
+    if (t_next .le. t + tol) then
+       t_next = (aint((t + tol) / interval, kind=dp) + 1.0_dp) * interval
+    end if
+
+    if (real(time%start_time, kind=dp) + t_next .gt. &
+         real(this%end_time, kind=dp) + tol) return
+
+    t_to_next = t_next - t
+
+  end function time_based_controller_time_to_next
 
 end module time_based_controller

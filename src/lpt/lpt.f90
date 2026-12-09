@@ -32,7 +32,7 @@
 !
 !> Implements `lpt_t`. (Lagrangian Particle Tracking)
 module lpt
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use json_module, only : json_file
   use registry, only : neko_registry
   use field, only : field_t
@@ -685,6 +685,7 @@ contains
        t_ref = time%t
        if (this%start_time .gt. time%t) t_ref = this%start_time
        this%lpt_time%t = t_ref
+       this%lpt_time%t_dp = real(t_ref, kind=dp)
        this%lpt_time%tlag = t_ref
        this%lpt_time%dt = 0.0_rp
        this%lpt_time%dtlag = 0.0_rp
@@ -695,6 +696,7 @@ contains
     dt_local = time%t - this%lpt_time%t
     if (abs(dt_local) .le. epsilon(1.0_rp)) then
        this%lpt_time%t = time%t
+       this%lpt_time%t_dp = time%t_dp
        this%lpt_time%tstep = time%tstep
        this%lpt_time%dt = 0.0_rp
        return
@@ -708,6 +710,7 @@ contains
     this%lpt_time%tlag(1) = this%lpt_time%t
     this%lpt_time%dt = dt_local
     this%lpt_time%t = time%t
+    this%lpt_time%t_dp = time%t_dp
     this%lpt_time%tstep = time%tstep
   end subroutine sync_time_controller
 

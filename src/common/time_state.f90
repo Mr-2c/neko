@@ -32,7 +32,7 @@
 
 !> Module with things related to the simulation time
 module time_state
-  use num_types, only : rp
+  use num_types, only : rp, dp
   use logger, only : neko_log, LOG_SIZE, NEKO_LOG_QUIET
   use json_module, only : json_file
   use json_utils, only : json_get_or_lookup, json_get_or_default, &
@@ -45,6 +45,11 @@ module time_state
      real(kind=rp), dimension(10) :: tlag = 0.0_rp !< Old times
      real(kind=rp), dimension(10) :: dtlag = 0.0_rp !< Old dts
      real(kind=rp) :: t = 0.0_rp !< Current time
+     !> Current time in double precision, the sum of the steps taken. `t` is
+     !! its copy in working precision. Kept separately so that the time does
+     !! not lose the accuracy needed to land on scheduled times in a single
+     !! precision build, where `t` cannot be accumulated accurately.
+     real(kind=dp) :: t_dp = 0.0_dp
      real(kind=rp) :: dt = 0.0_rp !< Current dt
      real(kind=rp) :: start_time = 0.0_rp !< Start time
      real(kind=rp) :: end_time = 0.0_rp !< End time
@@ -103,6 +108,7 @@ contains
     this%dt = dt
 
     this%t = start_time
+    this%t_dp = real(start_time, kind=dp)
     this%tstep = 0
     this%tlag = start_time
     this%dtlag = dt
@@ -114,6 +120,7 @@ contains
     class(time_state_t), intent(inout) :: this
 
     this%t = this%start_time
+    this%t_dp = real(this%start_time, kind=dp)
     this%tstep = 0
     this%tlag = this%start_time
     this%dtlag = this%dt
@@ -148,14 +155,23 @@ contains
   end subroutine time_state_status
 
   !> Check if the simulation is done
+  !! @details The tolerance keeps a time a few ulps short of the end time,
+  !! where a step fitted to land on it can end, from adding one more, tiny,
+  !! time step.
   pure function time_state_is_done(this) result(is_done)
     class(time_state_t), intent(in) :: this
     character(len=100) :: s
     logical :: is_done
+    real(kind=dp) :: span, tol
 
+    ! Workaround for CCE, see patches/cce_time_state.patch
     write(s,*) this%t
+    write(s,*) this%t_dp
 
-    is_done = this%t - this%start_time .ge. this%end_time - this%start_time &
+    span = real(this%end_time, kind=dp) - real(this%start_time, kind=dp)
+    tol = min(1.0e-9_dp * abs(span), 1.0e-2_dp * abs(real(this%dt, kind=dp)))
+
+    is_done = this%t_dp - real(this%start_time, kind=dp) .ge. span - tol &
          .and. this%tstep .gt. 0
 
   end function time_state_is_done

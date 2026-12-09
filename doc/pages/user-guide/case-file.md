@@ -221,6 +221,17 @@ smallest of `timestep` and the value calculated from the target CFL number.
 | `min_dt_decrease_factor`   | The minimum scaling factor to decrease time step                                            | Positive real less than `1`       | `0.5`         |
 | `cfl_deviation_tolerance`  | The tolerance of the deviation from the target CFL number                                   | Positive real less than `1`       | `0.2`         |
 | `cfl_running_avg_coeff`    | The running average coefficient `a` where `cfl_avg_new = a * cfl_new + (1-a) * cfl_avg_old` | Positive real between `0` and `1` | `0.5`         |
+| `exact_output_time`        | Whether to fit the variable `dt` so that the sampling and output times are reached exactly  | `true` or `false`                 | `false`       |
+
+With `exact_output_time`, the variable time step is fitted so that the times
+scheduled with `simulationtime` or `nsamples` for the outputs, checkpoints and
+simulation components, and `end_time`, are reached exactly. The time up to the
+next of these is divided into equal steps, as close as possible to the step the
+CFL controller proposes, within `min_dt_decrease_factor` and
+`max_dt_increase_factor` of the previous step and below `max_timestep`. It
+works best when all the intervals are the same or whole multiples of each
+other. Step based (`tsteps`) controls are not affected. It requires
+`variable_timestep` and is not supported in MPMD runs.
 
 ### Restarts and joblimit
 Restarts will restart the simulation from the exact state at a given time that

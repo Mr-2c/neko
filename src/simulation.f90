@@ -85,6 +85,9 @@ contains
        write(log_buf, '(A, E15.7)') 'CFL :  ', dt_controller%cfl_trg
     end if
     call neko_log%message(log_buf)
+    if (dt_controller%exact_output_time) then
+       call neko_log%message('dt is fitted to the output times')
+    end if
 
     ! Execute outputs and user-init before time loop
     call neko_log%section('Preprocessing')
@@ -123,7 +126,7 @@ contains
     type(time_step_controller_t), intent(inout) :: dt_controller
     real(kind=dp), optional, intent(in) :: tstep_loop_start_time
     real(kind=dp) :: start_time, end_time, tstep_start_time
-    real(kind=rp) :: cfl
+    real(kind=rp) :: cfl, dt_proposed
     character(len=LOG_SIZE) :: log_buf
 
     ! Setup the time step, and start time
@@ -135,6 +138,17 @@ contains
     cfl = C%fluid%compute_cfl(C%time%dt)
     call dt_controller%set_dt(C%time, cfl)
     if (dt_controller%is_variable_dt) cfl = C%fluid%compute_cfl(C%time%dt)
+
+    ! Fit the step to land exactly on the next sampling or output time
+    if (dt_controller%exact_output_time) then
+       dt_proposed = C%time%dt
+       call dt_controller%land(C%time, &
+            min(C%output_controller%time_to_next(C%time), &
+            neko_simcomps%time_to_next(C%time)))
+       ! The CFL number of the step about to be taken, for the log. It is
+       ! proportional to the step.
+       if (dt_proposed .gt. 0.0_rp) cfl = cfl * (C%time%dt / dt_proposed)
+    end if
 
     ! Advance time step from t to t+dt and print the status
     call simulation_settime(C%time, C%fluid%ext_bdf)
@@ -228,7 +242,9 @@ contains
     end if
 
     time%tstep = time%tstep + 1
-    time%t = time%t + time%dt
+    ! Accumulate the time in double precision, see time_state_t%t_dp
+    time%t_dp = time%t_dp + real(time%dt, kind=dp)
+    time%t = real(time%t_dp, kind=rp)
 
   end subroutine simulation_settime
 
