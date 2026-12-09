@@ -160,6 +160,7 @@ contains
   !! `nexecutions`. This is done in anticipation of having a variable timestep.
   !! A fraction of the time step (10 percent) is used as a tolerance.
   !! The time is compared in double precision, see `time_state_t%t_dp`.
+  !! The tolerance uses the step that led to the current time, `dtlag(1)`.
   function time_based_controller_check(this, time, force) result(check)
     class(time_based_controller_t), intent(inout) :: this
     type(time_state_t), intent(in) :: time
@@ -171,7 +172,10 @@ contains
     logical :: ifforce
 
     t = time%t_dp - real(time%start_time, kind=dp)
+    ! The step that led to the current time. In the time loop it is the same
+    ! as dt, while before it, after a restart, dt is a placeholder.
     dt = real(time%dt, kind=dp)
+    if (abs(time%dtlag(1)) .gt. 0.0_rp) dt = real(time%dtlag(1), kind=dp)
     tstep = time%tstep
 
     if (present(force)) then
@@ -224,14 +228,21 @@ contains
 
   !> Set the counter based on a time (for restarts)
   !! @param time Current time.
+  !! @details The tolerance is the one of `check`, with the size of the step
+  !! that produced the checkpoint, `dtlag(1)`. `dt` itself is the placeholder
+  !! of one time unit at the restart of a variable time step run, with which
+  !! everything scheduled within 0.1 time units after the restart would be
+  !! counted as done, and skipped.
   subroutine time_based_controller_set_counter(this, time)
     class(time_based_controller_t), intent(inout) :: this
     type(time_state_t) :: time
+    real(kind=dp) :: dt
 
     if (this%nsteps .eq. 0) then
+       dt = real(time%dt, kind=dp)
+       if (abs(time%dtlag(1)) .gt. 0.0_rp) dt = real(time%dtlag(1), kind=dp)
        this%nexecutions = int(((time%t_dp - real(time%start_time, kind=dp)) &
-            + 0.1_dp * real(time%dt, kind=dp)) &
-            / real(this%time_interval, kind=dp)) + 1
+            + 0.1_dp * dt) / real(this%time_interval, kind=dp)) + 1
     end if
 
   end subroutine time_based_controller_set_counter
