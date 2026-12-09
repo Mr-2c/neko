@@ -190,7 +190,12 @@ contains
     else if (this%never) then
        check = .false.
     else if (time%t_dp - real(this%start_time, kind=dp) .gt. &
-         real(this%end_time, kind=dp) - real(this%start_time, kind=dp)) then
+         real(this%end_time, kind=dp) - real(this%start_time, kind=dp) + &
+         min(1.0e-9_dp * abs(real(this%end_time, kind=dp) - &
+         real(this%start_time, kind=dp)), 1.0e-2_dp * dt)) then
+       ! The tolerance, the same as in time_state_t%is_done, keeps a step
+       ! fitted to land on the end time but ending a few ulps past it from
+       ! skipping what is scheduled at the end.
        check = .false.
     else if ( (this%nsteps .eq. 0) .and. &
          (t .ge. real(this%nexecutions, kind=dp) * &

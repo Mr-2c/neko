@@ -65,6 +65,10 @@ module checkpoint
 
      real(kind=rp), pointer :: tlag(:) => null()
      real(kind=rp), pointer :: dtlag(:) => null()
+     !> The current time in double precision, see `time_state_t%t_dp`.
+     !! Written to the checkpoint instead of the time given to the writer
+     !! when the latter is its working precision copy.
+     real(kind=dp), pointer :: t_dp => null()
 
      !> for pnpn
      type(field_t), pointer :: abx1 => null()
@@ -154,6 +158,7 @@ contains
 
     if (associated(this%tlag)) nullify(this%tlag)
     if (associated(this%dtlag)) nullify(this%dtlag)
+    if (associated(this%t_dp)) nullify(this%t_dp)
 
     ! ALE cleanup
     if (associated(this%wm_x)) nullify(this%wm_x)

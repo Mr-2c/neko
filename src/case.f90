@@ -302,6 +302,7 @@ contains
     call this%chkp%init()
     this%chkp%tlag => this%time%tlag
     this%chkp%dtlag => this%time%dtlag
+    this%chkp%t_dp => this%time%t_dp
     call this%fluid%init(this%msh, lx, this%params, this%user, this%chkp)
 
 

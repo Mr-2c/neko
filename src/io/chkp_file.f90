@@ -157,6 +157,12 @@ contains
     select type (data)
     type is (chkp_t)
 
+       ! Write the time in double precision if it is the current time, of
+       ! which t is the working precision copy
+       if (present(t) .and. associated(data%t_dp)) then
+          if (real(data%t_dp, kind=rp) .eq. t) time = data%t_dp
+       end if
+
        if ( .not. associated(data%u) .or. &
             .not. associated(data%v) .or. &
             .not. associated(data%w) .or. &
