@@ -90,6 +90,47 @@ __global__ void hip_unified_copy1_kernel(unsigned char * __restrict__ a,
     a[i] = b[i];
 }
 
+/**
+ * Read an on/off switch from the environment: unset or empty gives
+ * \p def, otherwise any non-zero integer means on.
+ */
+static int hip_zerocopy_env_flag(const char *name, int def)
+{
+  const char *env = getenv(name);
+  if (env == NULL || *env == '\0')
+    return def;
+  return atoi(env) != 0;
+}
+
+/**
+ * Whether zero-copy mappings are advised to coarse-grained coherence
+ * (default).  NEKO_HIP_ZEROCOPY_COARSE=0 leaves them at the default
+ * coherence of system memory (fine-grained, coherent with the host
+ * caches while kernels run), at a possible cost in kernel speed.
+ */
+static int hip_zerocopy_coarse(void)
+{
+  static int coarse = -1;
+  if (coarse < 0)
+    coarse = hip_zerocopy_env_flag("NEKO_HIP_ZEROCOPY_COARSE", 1);
+  return coarse;
+}
+
+/**
+ * Whether zero-copy mappings are advised to transparent huge pages
+ * (default).  NEKO_HIP_ZEROCOPY_THP=0 instead advises against huge
+ * pages, keeping the kernel from collapsing or compacting the pages
+ * of mapped arrays while the device uses them, at a possible cost in
+ * GPU TLB pressure.
+ */
+static int hip_zerocopy_thp(void)
+{
+  static int thp = -1;
+  if (thp < 0)
+    thp = hip_zerocopy_env_flag("NEKO_HIP_ZEROCOPY_THP", 1);
+  return thp;
+}
+
 extern "C" {
 
 /**
@@ -145,6 +186,12 @@ int hip_zerocopy(void)
                 "device does not support zero-copy mapping (needs a "
                 "unified-memory APU with XNACK); using replicated "
                 "buffers\n");
+      else if (!hip_zerocopy_coarse() || !hip_zerocopy_thp())
+        fprintf(stderr,
+                "Neko: zero-copy mapping with coarse-grain advice %s, "
+                "huge pages %s\n",
+                hip_zerocopy_coarse() ? "on" : "off (fine-grained)",
+                hip_zerocopy_thp() ? "on" : "off (MADV_NOHUGEPAGE)");
     } else {
       zerocopy = 0;
     }
@@ -169,8 +216,9 @@ hipError_t hip_map(void **ptr_d, void *ptr_h, size_t s)
     int dev = 0;
     *ptr_d = ptr_h;
     /* Advice only, but warn on the first failure: without coarse
-       grain, kernels on fine-grained system memory can be slower */
-    if (hipGetDevice(&dev) == hipSuccess) {
+       grain, kernels on fine-grained system memory can be slower.
+       Skipped with NEKO_HIP_ZEROCOPY_COARSE=0 */
+    if (hip_zerocopy_coarse() && hipGetDevice(&dev) == hipSuccess) {
       if (hipMemAdvise(ptr_h, s, hipMemAdviseSetCoarseGrain, dev)
           != hipSuccess && !warned) {
         fprintf(stderr,
@@ -183,13 +231,16 @@ hipError_t hip_map(void **ptr_d, void *ptr_h, size_t s)
 #ifdef __linux__
     /* Best effort: back the mapping with transparent huge pages,
        reducing GPU TLB pressure (system pages are much smaller than
-       the large pages backing hipMalloc allocations) */
+       the large pages backing hipMalloc allocations), or with
+       NEKO_HIP_ZEROCOPY_THP=0 keep huge pages away from it. Only the
+       pages wholly inside the mapping are advised */
     {
       const uintptr_t pgsz = (uintptr_t) sysconf(_SC_PAGESIZE);
       const uintptr_t beg = ((uintptr_t) ptr_h + pgsz - 1) & ~(pgsz - 1);
       const uintptr_t end = ((uintptr_t) ptr_h + s) & ~(pgsz - 1);
       if (end > beg)
-        (void) madvise((void *) beg, end - beg, MADV_HUGEPAGE);
+        (void) madvise((void *) beg, end - beg,
+                       hip_zerocopy_thp() ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
     }
 #endif
     return hipSuccess;

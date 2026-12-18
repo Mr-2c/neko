@@ -184,6 +184,23 @@ an APU with unified physical memory and XNACK enabled
 on a discrete GPU (e.g. MI250X, MI300X) a warning is printed and
 replicated buffers are used. Disabled by default.
 .TP
+.B NEKO_HIP_ZEROCOPY_COARSE
+With
+.BR NEKO_HIP_ZEROCOPY ,
+setting this to 0 skips the coarse\-grained coherence advice on mapped
+arrays, leaving them at the default (fine\-grained) coherence of system
+memory. Possibly slower kernels; meant for diagnosing coherence issues.
+Enabled by default.
+.TP
+.B NEKO_HIP_ZEROCOPY_THP
+With
+.BR NEKO_HIP_ZEROCOPY ,
+setting this to 0 advises mapped arrays against transparent huge pages
+.RB ( MADV_NOHUGEPAGE )
+instead of towards them, so the kernel does not collapse or compact
+their pages while the device uses them. Possibly more GPU TLB pressure.
+Enabled by default.
+.TP
 .B NEKO_METAL_ZEROCOPY
 When set to
 .BR 0 ,
